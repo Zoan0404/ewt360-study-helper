@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         升学e网通 试卷及习题助手
 // @namespace    ewt360-study-helper-opt
-// @version      1.1.1
+// @version      1.1.2
 // @author       风月同天🌸 & 志成🍥 (optimized by ⚡Zoan)
 // @description  采用志成🍥 的答案获取与风月同天🌸 的脚本参考及UI页面，由⚡Zoan进行整合并支持子母题型 混合题型 并且提供扫描功能，支持检测完成状态，完成禁止再次刷，优化提交功能，进一步优化速度 
 // @license      ISC
@@ -28,14 +28,14 @@
         PAPER:    "205",  // 独立试卷（成绩固化）
         PAPER2:   "206",  // 试卷 B端变体（与 205 同链路，实测可刷）
         VIEW:     "201",  // 查看态（锁卷专用）
-        CUSTOM:   "207"   // 校本试卷（作业提交入口，空卷+自批）
+        CUSTOM:   "207"   // 校本试卷（作业提交入口）
     };
     const UNIFIED_SUBMIT_CODES = [BIZ.EXERCISE, BIZ.PAPER, BIZ.PAPER2, BIZ.CUSTOM];
     const RETRYABLE_CODES = [BIZ.EXERCISE];
     const HOMEWORK_STATUSES = [1, 2, 3];
     const REQUEST_TIMEOUT = 10000;              // 优化：降低超时
     const RETRY_COUNT = 2;
-    const CONCURRENCY = { BRUSH: Infinity, ANSWER: 15, SCAN: 3 };
+    const CONCURRENCY = { BRUSH: Infinity, SCAN: 3 };
 
     function getToken() {
         const m = document.cookie.match(/(?:^|;\s*)token=([^;]+)/);
@@ -43,11 +43,6 @@
     }
 
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-
-    function formatDate(ts) {
-        const d = new Date(ts);
-        return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    }
 
     function escapeHtml(s) {
         const d = document.createElement("div");
@@ -199,10 +194,16 @@
     async function getUserInfo() {
         console.group("[用户信息] 获取中...");
         try {
-            const [uinfo, sinfo] = await Promise.all([
-                getApi("https://web.ewt360.com/api/usercenter/user/baseinfo"),
-                getApi(`${BASE}/api/eteacherproduct/school/getSchoolUserInfo`, null, "course")
-            ]);
+            // baseinfo 单接口即含 userId+schoolId+realName（实测），单请求替代双请求
+            const uinfo = await getApi("https://web.ewt360.com/api/usercenter/user/baseinfo");
+            if (uinfo.userId) cachedUserId = uinfo.userId;
+            if (uinfo.schoolId != null) {
+                const result = { userId: uinfo.userId, schoolId: String(uinfo.schoolId), realName: uinfo.realName };
+                console.log("[用户信息] 获取成功(单请求):", result);
+                console.groupEnd();
+                return result;
+            }
+            const sinfo = await getApi(`${BASE}/api/eteacherproduct/school/getSchoolUserInfo`, null, "course");
             const result = { userId: uinfo.userId, schoolId: String(sinfo.schoolId), realName: uinfo.realName };
             console.log("[用户信息] 获取成功:", result);
             console.groupEnd();
@@ -256,6 +257,33 @@
         console.group(`[获取作业列表] schoolId=${schoolId}`);
         const seen = new Set();
         const all = [];
+        const collect = (list) => {
+            for (const hw of list) {
+                const title = hw.homeworkTitle || hw.title || '';
+                if (!seen.has(hw.homeworkId)) {
+                    seen.add(hw.homeworkId);
+                    all.push({ ...hw, title, homeworkTitle: title });
+                }
+            }
+        };
+        // status=0 单请求返回全部状态作业（双账号实测与 1/2/3 并集一致），失败或为空回退分态查询
+        try {
+            const r0 = await coursePost(`${BASE}/api/homeworkprod/homework/student/getStudentHomeworkInfo`, {
+                schoolId: Number(schoolId), subject: null, type: null, status: 0,
+                pageIndex: 1, pageSize: 100, notClassSetting: 0
+            });
+            const list0 = extractArray(r0, "data", "list", "records", "items");
+            if (list0.length) {
+                collect(list0);
+                all.sort((a, b) => (b.endTime ?? a.startTime ?? 0) - (a.endTime ?? a.startTime ?? 0));
+                console.log(`status=0 一次获取 ${all.length} 个作业（分态查询已跳过）`);
+                console.groupEnd();
+                return all;
+            }
+            console.warn('[getHomeworkList] status=0 返回为空，回退分态查询');
+        } catch (e0) {
+            console.warn('[getHomeworkList] status=0 失败，回退分态查询:', e0.message);
+        }
         const results = await Promise.allSettled(HOMEWORK_STATUSES.map(status =>
             coursePost(`${BASE}/api/homeworkprod/homework/student/getStudentHomeworkInfo`, {
                 schoolId: Number(schoolId), subject: null, type: null, status,
@@ -271,13 +299,7 @@
             const list = extractArray(r.value, "data", "list", "records", "items");
             if (!list.length) { console.warn(`状态 ${status} 返回非数组:`, r.value); return; }
             console.log(`状态 ${status} 获取到 ${list.length} 个作业`);
-            for (const hw of list) {
-                const title = hw.homeworkTitle || hw.title || '';
-                if (!seen.has(hw.homeworkId)) {
-                    seen.add(hw.homeworkId);
-                    all.push({ ...hw, title, homeworkTitle: title });
-                }
-            }
+            collect(list);
         });
         all.sort((a, b) => (b.endTime ?? a.startTime ?? 0) - (a.endTime ?? a.startTime ?? 0));
         console.log(`总共获取到 ${all.length} 个作业`, all.map(h => h.homeworkTitle));
@@ -298,12 +320,19 @@
         console.group(`[扫描作业] ${homework.homeworkTitle || homework.title || hid}`);
 
         let dayList = [];
+        let hwStat = null; // v1.1.2 作业级完成进度
         try {
             const statResp = await coursePost(`${BASE}/api/homeworkprod/student/homework/task/getStudentHomeworkDaySubjectStat`, {
                 schoolId: Number(schoolId), homeworkId: hid,
                 mustLearnSubjectList: SUBJECT_IDS, queryMustLearn: 1
             });
+            hwStat = (statResp && statResp.data && statResp.data.homeworkStat) || null;
             dayList = extractArray(statResp, "dateStat", "dayStat", "days", "list");
+            // 跳过无任务日期（taskCount=0 的查询必返空）；字段缺失时不过滤
+            if (dayList.some(d => d.taskCount !== undefined)) {
+                const activeDays = dayList.filter(d => (d.taskCount || 0) > 0);
+                if (activeDays.length) dayList = activeDays;
+            }
             dayList.sort((a, b) => (a.date ?? 0) - (b.date ?? 0));
             console.log(`共 ${dayList.length} 天`, dayList.map(d => `${d.month}月${d.day}日(${d.taskCount}个任务)`));
         } catch (e) {
@@ -354,7 +383,9 @@
                             questionCount: task.questionCount || task.itemCount || "?",
                             subjectName: task.subjectName || "未知学科",
                             dayLabel, dayDate: day.date || null,
-                            type, done, brushing: false
+                            type, done, brushing: false,
+                            typeName: task.contentTypeName || null,
+                            reportId: task.reportId || null
                         });
                         console.log(`  [${dayLabel}] ${type === "校本" ? "校本任务" : "独立试卷"}: ${task.title} (${task.questionCount}题, bizCode=${bizCode}, 已${done ? '完成' : '未完成'})`);
                     } else {
@@ -413,7 +444,9 @@
                             questionCount: studyTest.questionCount ?? "?",
                             subjectName: task?.subjectName || "未知学科",
                             dayLabel, dayDate: day.date || null,
-                            type, done, brushing: false
+                            type, done, brushing: false,
+                            typeName: task?.contentTypeName || null,
+                            reportId: task?.reportId || null
                         };
                         const slot = lessonSlot[lessonId];
                         if (slot !== undefined && result[slot] === null) result[slot] = entry;
@@ -430,7 +463,8 @@
         });
 
         const papers = [];
-        for (const r of dayResults) papers.push(...r.filter(x => x !== null));   // v1.1.0 排序修复：清理无练习的占位
+        for (const r of dayResults) papers.push(...r.filter(x => x !== null));
+        papers.__stat = hwStat; // v1.1.2 作业级完成进度
         console.log(`作业 ${hid} 共汇总 ${papers.length} 个练习（按天排序）`);
         console.groupEnd();
         return papers;
@@ -538,45 +572,6 @@
         return cachedUserId;
     }
 
-    async function getQuestions(paperId, reportId, platform, bizCode, token) {
-        const url = `${BASE}/api/answerprod/common/answer/sheet/getAnswerSheetSubGroup`;
-        const body = { paperId, reportId, platform, bizCode, homeworkId: '0', client: 4 };
-        const data = await gmRequest("POST", url, body);
-        const questions = [];
-        if (!data || !Array.isArray(data.groupQuestionList)) {
-                        const userId = await getUserId();
-            const url2 = `${BASE}/api/answerprod/common/answer/answerSheetInfo`;
-            const body2 = { paperId, reportId, platform, bizCode, userId, client: 1 };
-            const data2 = await gmRequest("POST", url2, body2);
-            if (!data2 || !Array.isArray(data2.questionInfoList)) {
-                throw new Error("获取题目失败（主接口与降级接口均异常）");
-            }
-            for (const q of data2.questionInfoList) {
-                questions.push({
-                    questionId: q.questionId,
-                    questionNumber: q.questionNumber,
-                    cateId: q.cateId || 1,
-                    subjective: q.subjective || false,
-                    groupName: '',
-                });
-            }
-            return questions;
-        } else {
-            for (const group of data.groupQuestionList) {
-                for (const q of group.questionList) {
-                    questions.push({
-                        questionId: q.questionId,
-                        questionNumber: q.questionNumber,
-                        cateId: q.cateId || 1,
-                        subjective: q.subjective || false,
-                        groupName: group.groupName || '',
-                    });
-                }
-            }
-            return questions;
-        }
-    }
-
     async function updateReport(paperId, reportId, bizCode, platform, token) {
         const url = `${BASE}/api/answerprod/web/answer/submitpaper`;
         const body = { paperId, reportId, bizCode, platform, totalSeconds: 600, homeworkId: '0' };
@@ -590,46 +585,6 @@
         const newReportId = data?.reportId;
         if (!newReportId) throw new Error('reAnswerPaper 返回 reportId 为空');
         return newReportId;
-    }
-
-    async function getAnswer(paperId, reportId, questionId, bizCode, platform, token) {
-        const url = `${BASE}/api/answerprod/web/answer/simple/question/analysis`;
-        const body = { paperId, reportId, platform, questionId, bizCode, homeworkId: '0', client: 4 };
-        try {
-            const ans = await gmRequest("POST", url, body);
-            if (ans) {
-                if (!ans.rightAnswer || !ans.rightAnswer.length) {
-                    const alt = pickRightAnswer(ans);
-                    if (alt) ans.rightAnswer = alt;
-                }
-                if (!ans.analyse) {
-                    const alt = pickAnalysis(ans);
-                    if (alt) ans.analyse = alt;
-                }
-                if (Array.isArray(ans.attachmentImages)) {
-                    ans.attachmentImages = ans.attachmentImages.map(normalizeImgUrl);
-                }
-                if (ans.childQuestions && Array.isArray(ans.childQuestions)) {
-                    ans.childQuestions.forEach(c => {
-                        if (!c.rightAnswer || !c.rightAnswer.length) {
-                            const alt = pickRightAnswer(c);
-                            if (alt) c.rightAnswer = alt;
-                        }
-                        if (!c.analyse) {
-                            const alt = pickAnalysis(c);
-                            if (alt) c.analyse = alt;
-                        }
-                        if (Array.isArray(c.attachmentImages)) {
-                            c.attachmentImages = c.attachmentImages.map(normalizeImgUrl);
-                        }
-                    });
-                }
-            }
-            return ans;
-        } catch (e) {
-            console.warn(`[答案] 题目 ${questionId} 获取失败:`, e.message);
-            return null;
-        }
     }
 
     async function getPaperInfo(paperId, reportId, platform, bizCode, token) {
@@ -726,10 +681,10 @@
         return lockId;
     }
 
-    async function submitAnswersBatch(paperId, reportId, homeworkId, answers, bizCode, platform, token) {
+    async function submitAnswersBatch(paperId, reportId, homeworkId, answers, bizCode, platform, token, assignPoints) {
         const url = `${BASE}/api/answerprod/web/answer/submitanswer`;
         if (answers && answers.length) {
-            const body = { answers: answers, assignPoints: true, bizCode, paperId, platform, reportId, homeworkId };
+            const body = { answers: answers, assignPoints: assignPoints !== false, bizCode, paperId, platform, reportId, homeworkId };
             await gmRequest("POST", url, body);
         }
     }
@@ -739,6 +694,9 @@
         const body = { paperId, platform, reportId, totalSeconds: 60 + Math.random() * 120, bizCode, homeworkId };
         await gmRequest("POST", url, body);
     }
+
+    // 官方「校对答案」接口（tempCheckAnswerNew）：主观题/填空题自批赋分正门
+
 
     async function submitCorrected(paperId, reportId, bizCode, platform, token) {
         const url = `${BASE}/api/answerprod/web/answer/submitCorrected`;
@@ -1230,6 +1188,27 @@
   color: #a78bfa;
   border-bottom: 2px solid #a78bfa;
 }
+/* ============ v1.1.2 视觉升级（极光玻璃） ============ */
+@keyframes ephBreath { 0%,100% { box-shadow:0 4px 16px rgba(167,139,250,.45); } 50% { box-shadow:0 6px 26px rgba(167,139,250,.75); } }
+@keyframes ephFadeInUp { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+@keyframes ephSheen { from { left:-60%; } to { left:120%; } }
+#eph-toggle { animation: ephBreath 3s ease-in-out infinite; }
+@media (hover: hover) { #eph-toggle:hover { transform: scale(1.12) rotate(8deg); } }
+#eph-panel { background: linear-gradient(180deg, rgba(254,249,255,.94) 0%, rgba(255,245,247,.96) 100%); -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5); }
+#eph-panel .eph-header { box-shadow: 0 6px 22px rgba(167,139,250,.28); overflow: hidden; }
+#eph-panel .eph-header::before { content: ""; position: absolute; top: -40%; right: -10%; width: 140px; height: 140px; border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.4) 0%, rgba(255,255,255,0) 70%); pointer-events: none; }
+.eph-ver-badge { display: inline-block; margin-left: 6px; padding: 1px 8px; font-size: 11px; font-weight: 700; color: #7c3aed; background: rgba(255,255,255,.8); border-radius: 10px; vertical-align: middle; letter-spacing: .5px; }
+.eph-hw-item { animation: ephFadeInUp .32s ease both; }
+.eph-paper-item { animation: ephFadeInUp .32s ease both; will-change: transform; }
+@media (hover: hover) { .eph-hw-item:hover { box-shadow: 0 6px 20px rgba(167,139,250,.18); } .eph-paper-item:hover { box-shadow: 0 3px 12px rgba(167,139,250,.15); } }
+.eph-hw-progress { height: 5px; margin: 0 14px 8px; border-radius: 4px; background: #f3edff; overflow: hidden; }
+.eph-hw-progress > i { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, #f9a8d4 0%, #a78bfa 60%, #818cf8 100%); transition: width .5s cubic-bezier(.22,1,.36,1); }
+#eph-panel .eph-toolbar button { position: relative; overflow: hidden; }
+.eph-paper-item .eph-brush-btn { position: relative; overflow: hidden; }
+#eph-panel .eph-toolbar button::after, .eph-paper-item .eph-brush-btn::after { content: ""; position: absolute; top: 0; left: -60%; width: 40%; height: 100%; pointer-events: none; background: linear-gradient(120deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.5) 50%, rgba(255,255,255,0) 100%); transform: skewX(-20deg); }
+@media (hover: hover) { #eph-panel .eph-toolbar button:hover::after, .eph-paper-item .eph-brush-btn:hover::after { animation: ephSheen .7s ease; } }
+#eph-panel .eph-tabs button.active { position: relative; }
+#eph-progress { border-radius: 18px; border: 1px solid rgba(255,255,255,.7); background: linear-gradient(180deg, rgba(255,255,255,.97), rgba(254,249,255,.97)); box-shadow: 0 10px 34px rgba(167,139,250,.25); }
 `;
         document.head.appendChild(style);
     }
@@ -1243,7 +1222,7 @@
         panel.id = "eph-panel";
         const header = document.createElement("div");
         header.className = "eph-header";
-        header.innerHTML = `<h2>升学e网通习题&试卷</h2>`;
+        header.innerHTML = `<h2>升学e网通习题&试卷<span class="eph-ver-badge">v1.1.2</span></h2>`;
         const closeBtn = document.createElement("button");
         closeBtn.className = "eph-close";
         closeBtn.textContent = "✕";
@@ -1372,7 +1351,7 @@
         aboutContent.className = "eph-about";
         aboutContent.innerHTML = `
           <div class="eph-about-avatar">🌸</div>
-          <div class="eph-about-name">升学e网通 试卷及习题助手 <span style="font-size:12px;color:#a78bfa;font-weight:600;">v1.1.1</span></div>
+          <div class="eph-about-name">升学e网通 试卷及习题助手 <span style="font-size:12px;color:#a78bfa;font-weight:600;">v1.1.2</span></div>
           <div class="eph-about-desc">支持一键获取E网通试卷及习题答案并自动填写提交<br/>全部免费 🆓</div>
 
           <div class="eph-about-section">
@@ -1383,10 +1362,11 @@
           </div>
 
           <div class="eph-about-section">
-            <h3>✨ v1.1.1 更新内容</h3>
-            <div class="eph-about-rate-item"><span class="dot"></span> <b>统一提交逻辑（重大）</b>：课后习题(204)、独立试卷(205)、试卷变体(206)、校本试卷(207) 统一走「自动填答 → 交卷 → 自批满分」标准三连，一套链路通刷，不再各写各的</div>
-            <div class="eph-about-rate-item"><span class="dot"></span> <b>新增 206 试卷支持</b>：扫描时从任务 contentUrl 提取真实 bizCode，206 试卷不再被误判为 205 提交失败，现已自动识别并满分刷取</div>
-            <div class="eph-about-rate-item"><span class="dot"></span> <b>修复校本试卷(207) 满分提交</b>：207 回归标准三连（主观题自批满分），废弃会判 0 分的空卷提交分支</div>
+            <h3>✨ v1.1.2 更新内容</h3>
+            <div class="eph-about-rate-item"><span class="dot"></span> <b>UI 焕新（极光玻璃主题）</b>：面板玻璃拟态模糊、悬浮球呼吸光环、卡片入场动画、按钮光泽扫过，交互更精致顺滑</div>
+            <div class="eph-about-rate-item"><span class="dot"></span> <b>作业进度可视化</b>：作业卡片头部直接显示完成进度（如 ✅202/202），并新增渐变进度条，进度一目了然</div>
+            <div class="eph-about-rate-item"><span class="dot"></span> <b>类型标签更权威</b>：优先采用服务端 contentTypeName（校本试卷/试卷/课后习题），识别零歧义</div>
+            <div class="eph-about-rate-item"><span class="dot"></span> <b>性能细节</b>：任务自带 reportId 时直接复用，省去一次 getReportId 请求；题数优先用 questionCount</div>
           </div>
 
 <div class="eph-about-section">
@@ -1542,12 +1522,14 @@
             return;
         }
         for (const group of groups) {
+            const gstat = group.stat; // v1.1.2 作业级进度
+            const progressTxt = (gstat && gstat.count) ? ("✅" + (gstat.finishCount || 0) + "/" + gstat.count) : (group.papers.length + "个");
             const item = document.createElement("div");
             item.className = "eph-hw-item";
             const hd = document.createElement("div");
             hd.className = "eph-hw-header";
             hd.innerHTML = `<span class="eph-hw-title">${escapeHtml(group.title)}</span>
-                            <span class="eph-hw-count">${group.papers.length}个</span>
+                            <span class="eph-hw-count">${progressTxt}</span>
                             <span class="eph-arrow">▶</span>`;
             const list = document.createElement("div");
             list.className = "eph-paper-list";
@@ -1558,7 +1540,7 @@
                 pi.dataset.paperKey = paperKey;
                 const info = document.createElement("div");
                 info.className = "eph-paper-info";
-                const typeLabel = paper.type ? `[${paper.type}] ` : "";
+                const typeLabel = paper.typeName ? `[${paper.typeName}] ` : (paper.type ? `[${paper.type}] ` : "");
                 const doneLabel = paper.done ? " ✅" : "";
                 const qCount = paper.questionCount ?? "?";
                 info.innerHTML = `<div class="eph-paper-title">${typeLabel}${escapeHtml(paper.title)}${doneLabel}</div>
@@ -1582,6 +1564,13 @@
             }
             hd.onclick = () => { hd.classList.toggle("open"); list.classList.toggle("open"); };
             item.appendChild(hd);
+            if (gstat && gstat.count) {
+                const __pct = Math.max(0, Math.min(100, Math.round(((gstat.finishCount || 0) / gstat.count) * 100)));
+                const bar = document.createElement("div");
+                bar.className = "eph-hw-progress";
+                bar.innerHTML = '<i style="width:' + __pct + '%"></i>';
+                item.appendChild(bar);
+            }
             item.appendChild(list);
             container.appendChild(item);
         }
@@ -1744,7 +1733,7 @@
             const papers = await scanTasks(schoolId, hw);
             if (papers.length) {
                 const groupTitle = hw.homeworkTitle || hw.title || `作业 #${currentHid}`;
-                groups.push({ homeworkId: currentHid, title: groupTitle, papers });
+                groups.push({ homeworkId: currentHid, title: groupTitle, papers, stat: papers.__stat || null });
             }
         } else {
             panel.statusBar.textContent = `正在获取 ${user.realName} 的作业...`;
@@ -1763,7 +1752,7 @@
                 const papers = await scanTasks(schoolId, hw);
                 if (papers.length) {
                     const groupTitle = hw.homeworkTitle || hw.title || `作业 #${hw.homeworkId}`;
-                    groups.push({ homeworkId: hw.homeworkId, title: groupTitle, papers });
+                    groups.push({ homeworkId: hw.homeworkId, title: groupTitle, papers, stat: papers.__stat || null });
                 }
             });
         }
@@ -1785,11 +1774,13 @@
         const token = getToken();
         try {
 
-            let boundReportId = null;
+            let boundReportId = (paper.reportId && paper.reportId !== '0' && paper.reportId !== 'undefined') ? String(paper.reportId) : null; // v1.1.2 任务自带报告ID优先，省一次请求
+            if (!boundReportId) {
             try {
                 const br = await getReportId(paper.paperId, paper.bizCode, token);
                 if (br && br !== '0') boundReportId = br;
             } catch (e) { boundReportId = null; }
+            }
             if (boundReportId) console.log(`[刷题] 任务已绑定报告 reportId=${boundReportId}（将作为提交报告，锁卷报告仅作答案源）`);
             let answerReportId = null;
             const candidates = [];
@@ -1803,7 +1794,7 @@
                 try {
                     let rid = cand.id;
                     if (rid === 'LATEST') {
-                        rid = await getReportId(paper.paperId, paper.bizCode, token);
+                        rid = boundReportId || await getReportId(paper.paperId, paper.bizCode, token);
                     }
                     if (rid === 'VIEW') {
                         rid = await getReportId(paper.paperId, BIZ.VIEW, token);
@@ -1851,48 +1842,15 @@
                 throw new Error("未获取到答案源报告（既无已完成报告，锁卷兜底也失败），已中止刷取");
             }
 
-            const paperInfo = await getPaperInfo(paper.paperId, answerReportId, '1', paper.bizCode, token);
-            const fullScoreMap = new Map();
-            const metaMap = new Map();
-            const traverseQuestions = (list) => {
-                for (const q of list) {
-                    const fullScore = q.fullScore !== undefined ? q.fullScore : (q.score !== undefined ? q.score : 0);
-                    const qKey = q.id ?? q.questionId;   // 双 key 兼容：部分接口返回 questionId
-                    fullScoreMap.set(qKey, fullScore);
-                    metaMap.set(qKey, { cate: q.cate ?? q.cateId ?? 1, subjective: q.subjective ?? false });
-                    if (q.childQuestions && q.childQuestions.length) {
-                        traverseQuestions(q.childQuestions);
-                    }
-                }
-            };
-            if (paperInfo && paperInfo.questions) {
-                traverseQuestions(paperInfo.questions);
-            }
 
-            let questions = null;
-            let allAnswers = null;
+            // 答案源：webreport 单请求（题目自带 score/cate/subjective/childQuestions，实测 19/19）
+            // analysis 逐题兜底实测已失效（未完成/锁卷报告均 7770501 或空答案），不再降级以免无效请求与误提交
             const webReport = await getWebReportAnswers(paper, answerReportId, paper.bizCode, token);
-            if (webReport && webReport.questions && webReport.questions.length) {
-                questions = webReport.questions;   // 已归一化 questionId，含全部答案/解析字段
-                allAnswers = questions.map(q => ({ question: q, answer: q }));
-            } else {
-                questions = await getQuestions(paper.paperId, answerReportId, '1', paper.bizCode, token);
-
-                if (!questions || !questions.length) {
-                    throw new Error("未获取到题目列表，已禁止空卷提交（可能是新试卷或接口异常）");
-                }
-
-                allAnswers = await mapLimit(
-                    questions,
-                    CONCURRENCY.ANSWER,
-                    async (q) => {
-                        const ans = await getAnswer(paper.paperId, answerReportId, q.questionId, paper.bizCode, '1', token);
-                        return ans ? { question: q, answer: ans } : null;
-                    }
-                );
+            if (!webReport || !webReport.questions || !webReport.questions.length) {
+                throw new Error("全量答案获取失败（webreport 为空），请稍后重试");
             }
-
-            const validAnswers = allAnswers.filter(Boolean);
+            const questions = webReport.questions;   // 已归一化 questionId，含全部答案/解析字段
+            const validAnswers = questions.map(q => ({ question: q, answer: q }));
 
             const expandedQuestions = [];
             const expandedResults = [];
@@ -1906,14 +1864,13 @@
                     const groupName = q.groupName;
                     childQs.forEach((child) => {
                         const childId = child.questionId;
-                        const fullScore = fullScoreMap.get(childId) || 0;
+                        const fullScore = child.score || q.score || 0;
                         const childRight = child.rightAnswer || [];
                         const childAnalyse = child.analyse || '';
                         const childKnowledge = child.knowledgeTitle || ans.knowledgeTitle || '';
                         const childImages = child.attachmentImages || [];
-                        const meta = metaMap.get(childId);
-                        const cate = meta ? meta.cate : (q.cateId || 1);
-                        const subjective = meta ? meta.subjective : (q.subjective || false);
+                        const cate = child.cate ?? child.cateId ?? q.cateId ?? 1;
+                        const subjective = child.subjective ?? false;
 
                         const newQ = {
                             questionId: childId,
@@ -1954,7 +1911,7 @@
                         });
                     });
                 } else {
-                    const fullScore = fullScoreMap.get(q.questionId) || 0;
+                    const fullScore = q.score || 0;
                     const opts = extractOpts(ans.rightAnswer || []);
                     let answerStr;
                     if (opts.length) {
@@ -2096,7 +2053,7 @@
             }
         });
         panel.show();
-        console.log("[EWT Helper] 已启动，版本 v1.1.1");
+        console.log("[EWT Helper] 已启动，版本 v1.1.2");
         loadPapers().catch(e => {
             if (e instanceof TokenExpiredError) {
                 console.error("[登录过期]", e.message);
