@@ -28,9 +28,9 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/github/stars/Zxxaq1478359473/ewt360-study-helper?style=social" alt="Stars" />
-  <img src="https://img.shields.io/github/forks/Zxxaq1478359473/ewt360-study-helper?style=social" alt="Forks" />
-  <img src="https://img.shields.io/github/v/release/Zxxaq1478359473/ewt360-study-helper?style=flat&color=818cf8" alt="Release" />
+  <img src="https://img.shields.io/github/stars/Zoan0404/ewt360-study-helper?style=social" alt="Stars" />
+  <img src="https://img.shields.io/github/forks/Zoan0404/ewt360-study-helper?style=social" alt="Forks" />
+  <img src="https://img.shields.io/github/v/release/Zoan0404/ewt360-study-helper?style=flat&color=818cf8" alt="Release" />
   <img src="https://img.shields.io/badge/License-ISC-4ade80" alt="License" />
   <img src="https://img.shields.io/badge/version-v1.0.9-818cf8" alt="Version" />
 </p>
@@ -56,8 +56,8 @@
 [❓ 常见问题](#-常见问题-faq) ·
 [📁 项目结构](#-项目结构) ·
 [💬 联系方式](#-联系方式) ·
-[📦 版本历史](https://github.com/Zxxaq1478359473/ewt360-study-helper/releases) ·
-[🐛 反馈问题](https://github.com/Zxxaq1478359473/ewt360-study-helper/issues)
+[📦 版本历史](https://github.com/Zoan0404/ewt360-study-helper/releases) ·
+[🐛 反馈问题](https://github.com/Zoan0404/ewt360-study-helper/issues)
 
 </div>
 
@@ -113,7 +113,7 @@
 
 | 作者 | 角色 | 链接 |
 | --- | --- | --- |
-| ⚡ **Zoan** | 在上述两位作者基础上整合优化，新增子母题型/混合题型/一键扫描/答案查看等能力 | [QQ](https://qm.qq.com/cgi-bin/qm/qr?k=Ok_Wy_7bW0yMS9MrXLOp8PW0Ci0Gcn9A) · [Gmail](mailto:zoan0404@gmail.com) · [GitHub](https://github.com/Zxxaq1478359473) |
+| ⚡ **Zoan** | 在上述两位作者基础上整合优化，新增子母题型/混合题型/一键扫描/答案查看等能力 | [QQ](https://qm.qq.com/cgi-bin/qm/qr?k=Ok_Wy_7bW0yMS9MrXLOp8PW0Ci0Gcn9A) · [Gmail](mailto:zoan0404@gmail.com) · [GitHub](https://github.com/Zoan0404) |
 
 ---
 
@@ -141,7 +141,7 @@
 
 ### 方式三：从 Releases 下载
 
-1. 进入仓库 [Releases 页面](https://github.com/Zxxaq1478359473/ewt360-study-helper/releases)
+1. 进入仓库 [Releases 页面](https://github.com/Zoan0404/ewt360-study-helper/releases)
 2. 找到最新版本，在 **Assets** 中下载对应脚本的 `.user.js` 文件：
    - `升学e网通-试卷及习题助手.user.js`
    - `升学e网通-学习助手opt.user.js`
@@ -356,7 +356,7 @@ ewt360-study-helper/
 
 ### 提交问题
 
-遇到问题请在 [Issues](https://github.com/Zxxaq1478359473/ewt360-study-helper/issues) 反馈，建议附上：
+遇到问题请在 [Issues](https://github.com/Zoan0404/ewt360-study-helper/issues) 反馈，建议附上：
 - 报错截图与浏览器控制台日志
 - 脚本版本号
 - 试卷/习题类型（bizCode=204 习题 / 205 试卷）
@@ -410,7 +410,7 @@ ewt360-study-helper/
 |------|----------|
 | 💬 **QQ** | [1478359473](https://qm.qq.com/cgi-bin/qm/qr?k=Ok_Wy_7bW0yMS9MrXLOp8PW0Ci0Gcn9A) |
 | 📧 **Gmail** | [zoan0404@gmail.com](mailto:zoan0404@gmail.com) |
-| 🐛 **GitHub Issues** | [提交反馈](https://github.com/Zxxaq1478359473/ewt360-study-helper/issues) |
+| 🐛 **GitHub Issues** | [提交反馈](https://github.com/Zoan0404/ewt360-study-helper/issues) |
 
 ---
 
@@ -424,7 +424,7 @@ ewt360-study-helper/
 
 如果这个脚本帮到了你，欢迎点个 ⭐ Star 支持一下！
 
-[💾 快速安装](#-安装) · [✨ 功能特性](#-功能特性) · [💬 联系方式](#-联系方式) · [🐛 反馈问题](https://github.com/Zxxaq1478359473/ewt360-study-helper/issues)
+[💾 快速安装](#-安装) · [✨ 功能特性](#-功能特性) · [💬 联系方式](#-联系方式) · [🐛 反馈问题](https://github.com/Zoan0404/ewt360-study-helper/issues)
 
 *© Zoan · ISC License · 本项目仅供学习与技术交流使用*
 
